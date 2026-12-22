@@ -16,7 +16,9 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: |
+            8
+            17
       - name: Use the Google-hosted Maven Central mirror
         run: |
           mkdir -p ~/.gradle/init.d
