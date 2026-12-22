@@ -1,0 +1,75 @@
+name: Verify last-announced-snapshot
+on:
+  push:
+    branches: [test-hollow-902-last-announced-2abd58e]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+      - name: Use the Google-hosted Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'EOF'
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+                  gradlePluginPortal()
+              }
+          }
+          allprojects {
+              buildscript.repositories { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
+              repositories { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
+          }
+          EOF
+      - name: Check that the new test detects an exclusive lookback limit
+        run: |
+          planner=hollow/src/main/java/com/netflix/hollow/api/client/HollowUpdatePlanner.java
+          sed -i 's/while (lookback <= maxLookback)/while (lookback < maxLookback)/' "$planner"
+          git diff -- "$planner"
+          if ./gradlew --no-daemon :hollow:test --tests '*HollowSnapshotLookbackTest' >/tmp/negative 2>&1; then
+            echo "The exclusive limit should fail the new test"
+            exit 1
+          fi
+          tail -55 /tmp/negative
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root=ET.parse('hollow/build/test-results/test/TEST-com.netflix.hollow.api.client.HollowSnapshotLookbackTest.xml')
+          cases={t.get("name"):t.find("failure") for t in root.iter("testcase")}
+          assert len(cases)==2 and cases["stopsRetrievingSnapshotsAfterLastAllowedAttempt"] is None
+          failure=cases["acceptsAnnouncedSnapshotOnLastAllowedAttempt"]
+          assert failure is not None and failure.get("type")=="java.lang.AssertionError"
+          print("Exclusive bound failed only the new last-candidate assertion")
+          PY
+          git restore -- "$planner"
+          git diff --exit-code
+      - name: Verify both boundary cases and planner tests on JDK 17
+        run: |
+          ./gradlew --no-daemon -PtestJavaVersion=17 :hollow:test --tests '*HollowSnapshotLookbackTest' --tests '*HollowUpdatePlanner*'
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for f in sorted(glob.glob("hollow/build/test-results/test/TEST-*.xml")):
+              s=ET.parse(f).getroot()
+              print(s.get("name"),s.get("tests"),"tests",s.get("failures"),"failures")
+          PY
+      - name: Full Hollow suite on the default JDK 8 test toolchain
+        run: |
+          ./gradlew --no-daemon :hollow:test
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          suites=[ET.parse(f).getroot() for f in glob.glob("hollow/build/test-results/test/TEST-*.xml")]
+          print("Hollow totals", {key:sum(int(s.get(key,0)) for s in suites) for key in ["tests","failures","errors","skipped"]})
+          assert any(s.get("name").endswith("HollowSnapshotLookbackTest") and s.get("tests")=="2" for s in suites)
+          PY
