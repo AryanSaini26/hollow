@@ -1,0 +1,40 @@
+name: Verify reuse-serialization-executor
+on:
+  push:
+    branches: [test-reuse-serialization-executor]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 12
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+      - name: Use the Google-hosted Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'EOF'
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+                  gradlePluginPortal()
+              }
+          }
+          allprojects {
+              buildscript.repositories { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
+              repositories { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
+          }
+          EOF
+      - name: Exercise shared executor and rejection
+        run: ./gradlew --no-daemon :hollow:test --tests '*HollowBlobWriterExecutorTest'
+      - name: Run Hollow suite
+        run: ./gradlew --no-daemon :hollow:test
