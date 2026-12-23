@@ -1,0 +1,50 @@
+name: Regression tests
+on:
+  push:
+    branches: [test-stage-filesystem-publications]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+      - name: Use the Google-hosted Maven Central mirror
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/mirror.gradle <<'EOF'
+          beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+                  gradlePluginPortal()
+              }
+          }
+          allprojects {
+              buildscript.repositories { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
+              repositories { maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") } }
+          }
+          EOF
+      - name: Reproduce on upstream
+        run: |
+          git restore --source=b1410e64a0ff30031b4aa4961e31931cb852531e -- hollow/src/main/java/com/netflix/hollow/api/producer/fs/HollowFilesystemPublisher.java
+          if ./gradlew --no-daemon :hollow:test --tests '*HollowFilesystemPublisherTest' > /tmp/before.log 2>&1; then echo "Already passes on upstream"; exit 1; fi
+          tail -55 /tmp/before.log
+          grep -F -- 'failedSnapshotIsNotDiscoverable' /tmp/before.log
+          git restore --source=HEAD -- hollow/src/main/java/com/netflix/hollow/api/producer/fs/HollowFilesystemPublisher.java
+      - name: Test the change
+        run: |
+          ./gradlew --no-daemon :hollow:test --tests '*HollowFilesystemPublisherTest'
+      - name: Verify project
+        run: |
+          git diff --check b1410e64a0ff30031b4aa4961e31931cb852531e HEAD -- hollow/src/main/java/com/netflix/hollow/api/producer/fs/HollowFilesystemPublisher.java hollow/src/test/java/com/netflix/hollow/api/producer/fs/HollowFilesystemPublisherTest.java
+          ./gradlew --no-daemon :hollow:test
