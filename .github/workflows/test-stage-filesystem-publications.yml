@@ -1,4 +1,4 @@
-name: Regression tests
+name: Validate filesystem publisher
 on:
   push:
     branches: [test-stage-filesystem-publications]
@@ -40,6 +40,8 @@ jobs:
           if ./gradlew --no-daemon :hollow:test --tests '*HollowFilesystemPublisherTest' > /tmp/before.log 2>&1; then echo "Already passes on upstream"; exit 1; fi
           tail -55 /tmp/before.log
           grep -F -- 'failedSnapshotIsNotDiscoverable' /tmp/before.log
+          grep -F -- 'failedRetryPreservesSnapshotAndOptionalPart' /tmp/before.log
+          grep -F -- 'headerIsReplacedOnlyAfterClosingTheInput' /tmp/before.log
           git restore --source=HEAD -- hollow/src/main/java/com/netflix/hollow/api/producer/fs/HollowFilesystemPublisher.java
       - name: Test the change
         run: |

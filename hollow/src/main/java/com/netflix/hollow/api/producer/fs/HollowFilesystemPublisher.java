@@ -85,7 +85,8 @@ public class HollowFilesystemPublisher implements HollowProducer.Publisher {
     private void stageAndPublish(HollowProducer.PublishArtifact artifact, String prefix, String suffix) throws IOException {
         Map<Path, Path> staged = new LinkedHashMap<>();
         try {
-            // Finish all copies before replacing any published file. Consumers discover the main blob last.
+            // Stage every part before replacing any file. Publish the main blob last so a
+            // consumer discovering a new version can already open its optional parts.
             if (artifact instanceof HollowProducer.Blob) {
                 HollowProducer.Blob blob = (HollowProducer.Blob) artifact;
                 ProducerOptionalBlobPartConfig parts = blob.getOptionalPartConfig();
@@ -98,7 +99,8 @@ public class HollowFilesystemPublisher implements HollowProducer.Publisher {
             stage(staged, prefix + suffix, artifact.newInputStream());
             for (Map.Entry<Path, Path> file : staged.entrySet()) {
                 try {
-                    Files.move(file.getKey(), file.getValue(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    Files.move(file.getKey(), file.getValue(),
+                            StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                 } catch (AtomicMoveNotSupportedException e) {
                     Files.move(file.getKey(), file.getValue(), StandardCopyOption.REPLACE_EXISTING);
                 }
