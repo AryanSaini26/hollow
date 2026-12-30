@@ -26,8 +26,10 @@ import com.netflix.hollow.core.util.IntList;
 import com.netflix.hollow.core.util.StateEngineRoundTripper;
 import com.netflix.hollow.core.write.HollowObjectTypeWriteState;
 import com.netflix.hollow.core.write.HollowObjectWriteRecord;
+import com.netflix.hollow.core.write.HollowWriteStateEngine;
 import com.netflix.hollow.tools.history.keyindex.HollowHistoryKeyIndex;
 import java.io.IOException;
+import java.util.Arrays;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -198,6 +200,114 @@ public class HollowHistoryKeyIndexTest extends AbstractStateEngineTest {
             Assert.assertTrue("Message should include fieldPath, was: " + msg, msg.contains("fieldPath='id'"));
             Assert.assertTrue("Message should include recordOrdinal, was: " + msg, msg.contains("recordOrdinal="));
         }
+    }
+
+    @Test
+    public void bytesPrimaryKeySupportsDeltaDoubleSnapshotAndLookup() throws IOException {
+        HollowObjectSchema bytesSchema = new HollowObjectSchema("BytesRec", 3, new PrimaryKey("BytesRec", "id"));
+        bytesSchema.addField("id", FieldType.BYTES);
+        bytesSchema.addField("tag", FieldType.STRING);
+        bytesSchema.addField("val", FieldType.INT);
+
+        HollowObjectSchema compositeSchema = new HollowObjectSchema("BytesComposite", 3, new PrimaryKey("BytesComposite", "id", "tag"));
+        compositeSchema.addField("id", FieldType.BYTES);
+        compositeSchema.addField("tag", FieldType.STRING);
+        compositeSchema.addField("val", FieldType.INT);
+
+        com.netflix.hollow.core.write.HollowWriteStateEngine writeEngine = new com.netflix.hollow.core.write.HollowWriteStateEngine();
+        writeEngine.addTypeState(new HollowObjectTypeWriteState(bytesSchema));
+        writeEngine.addTypeState(new HollowObjectTypeWriteState(compositeSchema));
+
+        byte[] emptyKey = new byte[0];
+        byte[] shortKey = new byte[]{1, 2, -3, 127};
+        byte[] longKey = new byte[160];
+        for (int i = 0; i < longKey.length; i++) {
+            longKey[i] = (byte) (i * 3 - 64);
+        }
+
+        // State 1 (initial snapshot)
+        addBytesRec(writeEngine, bytesSchema, emptyKey, "e", 1);
+        addBytesRec(writeEngine, bytesSchema, shortKey, "s", 10);
+        addBytesRec(writeEngine, bytesSchema, longKey, "l", 100);
+        addBytesRec(writeEngine, compositeSchema, shortKey, "alpha", 10);
+
+        HollowReadStateEngine readEngine = new HollowReadStateEngine();
+        StateEngineRoundTripper.roundTripSnapshot(writeEngine, readEngine);
+
+        HollowHistory history = new HollowHistory(readEngine, 1L, 10);
+        history.getKeyIndex().addTypeIndex("BytesRec", "id");
+        history.getKeyIndex().indexTypeField("BytesRec", "id");
+        history.getKeyIndex().addTypeIndex("BytesComposite", "id", "tag");
+        history.getKeyIndex().indexTypeField("BytesComposite", "id");
+        history.getKeyIndex().indexTypeField("BytesComposite", "tag");
+        history.getKeyIndex().update(readEngine, false);
+
+        // State 2 (delta: modify shortKey, add newKey)
+        byte[] addedKey = new byte[]{9, 8, 7};
+        writeEngine.prepareForNextCycle();
+        addBytesRec(writeEngine, bytesSchema, emptyKey.clone(), "e", 1);
+        addBytesRec(writeEngine, bytesSchema, shortKey.clone(), "s", 20);
+        addBytesRec(writeEngine, bytesSchema, longKey.clone(), "l", 100);
+        addBytesRec(writeEngine, bytesSchema, addedKey, "a", 30);
+        addBytesRec(writeEngine, compositeSchema, shortKey.clone(), "alpha", 20);
+
+        StateEngineRoundTripper.roundTripDelta(writeEngine, readEngine);
+        history.deltaOccurred(2L);
+
+        HollowHistoryKeyIndex keyIdx = history.getKeyIndex();
+        Assert.assertEquals(4, keyIdx.getTypeKeyIndexes().get("BytesRec").getMaxIndexedOrdinal());
+        Assert.assertEquals(1, keyIdx.getTypeKeyIndexes().get("BytesComposite").getMaxIndexedOrdinal());
+
+        // Verify display strings and key lookup round-trip
+        String shortDisplay = Arrays.toString(shortKey);
+        String longDisplay = Arrays.toString(longKey);
+        Assert.assertEquals("[]", keyIdx.getKeyDisplayString("BytesRec", 0));
+        Assert.assertEquals(shortDisplay, keyIdx.getKeyDisplayString("BytesRec", 1));
+        Assert.assertEquals(longDisplay, keyIdx.getKeyDisplayString("BytesRec", 2));
+        Assert.assertEquals(shortDisplay + ":alpha", keyIdx.getKeyDisplayString("BytesComposite", 0));
+
+        assertResults(keyIdx, "BytesRec", "[]", 0);
+        assertResults(keyIdx, "BytesRec", shortDisplay, 1);
+        assertResults(keyIdx, "BytesRec", longDisplay, 2);
+        assertResults(keyIdx, "BytesRec", Arrays.toString(addedKey), 3);
+        assertResults(keyIdx, "BytesRec", "[99, 98]");
+        assertResults(keyIdx, "BytesRec", "not-bytes");
+        assertResults(keyIdx, "BytesComposite", shortDisplay + ":alpha", 0);
+
+        // State 3 (double snapshot: same keys in fresh byte[] instances, plus one new key)
+        byte[] dsNewKey = new byte[]{42, 43};
+        HollowWriteStateEngine writeEngine2 = new HollowWriteStateEngine();
+        writeEngine2.addTypeState(new HollowObjectTypeWriteState(bytesSchema));
+        writeEngine2.addTypeState(new HollowObjectTypeWriteState(compositeSchema));
+        addBytesRec(writeEngine2, bytesSchema, emptyKey.clone(), "e", 1);
+        addBytesRec(writeEngine2, bytesSchema, shortKey.clone(), "s", 30);
+        addBytesRec(writeEngine2, bytesSchema, longKey.clone(), "l", 200);
+        addBytesRec(writeEngine2, bytesSchema, addedKey.clone(), "a", 30);
+        addBytesRec(writeEngine2, bytesSchema, dsNewKey, "d", 40);
+        addBytesRec(writeEngine2, compositeSchema, shortKey.clone(), "alpha", 30);
+
+        HollowReadStateEngine readEngine2 = new HollowReadStateEngine();
+        StateEngineRoundTripper.roundTripSnapshot(writeEngine2, readEngine2);
+        history.doubleSnapshotOccurred(readEngine2, 3L);
+
+        // All previously indexed BYTES primary keys resolve to their original key ordinals by content
+        HollowObjectTypeReadState bytesTypeState2 = (HollowObjectTypeReadState) readEngine2.getTypeState("BytesRec");
+        Assert.assertEquals(0, keyIdx.getRecordKeyOrdinal(bytesTypeState2, 0));
+        Assert.assertEquals(1, keyIdx.getRecordKeyOrdinal(bytesTypeState2, 1));
+        Assert.assertEquals(2, keyIdx.getRecordKeyOrdinal(bytesTypeState2, 2));
+        Assert.assertEquals(3, keyIdx.getRecordKeyOrdinal(bytesTypeState2, 3));
+        HollowObjectTypeReadState compTypeState2 = (HollowObjectTypeReadState) readEngine2.getTypeState("BytesComposite");
+        Assert.assertEquals(0, keyIdx.getRecordKeyOrdinal(compTypeState2, 0));
+    }
+
+    private static void addBytesRec(
+            com.netflix.hollow.core.write.HollowWriteStateEngine writeEngine,
+            HollowObjectSchema schema, byte[] id, String tag, int val) {
+        HollowObjectWriteRecord rec = new HollowObjectWriteRecord(schema);
+        rec.setBytes("id", id);
+        rec.setString("tag", tag);
+        rec.setInt("val", val);
+        writeEngine.add(schema.getName(), rec);
     }
 
     private void assertResults(HollowHistoryKeyIndex keyIdx, String type, String query, int... expectedResults) {

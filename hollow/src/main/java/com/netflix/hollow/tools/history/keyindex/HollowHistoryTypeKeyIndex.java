@@ -171,11 +171,31 @@ public class HollowHistoryTypeKeyIndex {
         StringBuilder builder = new StringBuilder();
         for (int i = 0; i < primaryKey.numFields(); i++) {
             Object valueAtField = ordinalMapping.getFieldObject(keyOrdinal, i, fieldTypes[i]);
-            builder.append(valueAtField);
+            if (valueAtField instanceof byte[]) {
+                builder.append(Arrays.toString((byte[]) valueAtField));
+            } else {
+                builder.append(valueAtField);
+            }
             if (i < primaryKey.numFields() - 1)
                 builder.append(MULTI_FIELD_KEY_DELIMITER);
         }
         return builder.toString();
+    }
+
+    private static byte[] parseBytesQuery(String strVal) throws NumberFormatException {
+        if (strVal == null || strVal.length() < 2 || strVal.charAt(0) != '[' || strVal.charAt(strVal.length() - 1) != ']') {
+            throw new NumberFormatException("Invalid byte array format: " + strVal);
+        }
+        String inner = strVal.substring(1, strVal.length() - 1).trim();
+        if (inner.isEmpty()) {
+            return new byte[0];
+        }
+        String[] parts = inner.split(",");
+        byte[] result = new byte[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            result[i] = Byte.parseByte(parts[i].trim());
+        }
+        return result;
     }
 
     private void getMatchesForField(int fieldIdx, String strVal, IntList matchingKeys) throws NumberFormatException {
@@ -196,6 +216,11 @@ public class HollowHistoryTypeKeyIndex {
             case STRING:
                 hashCode = HashCodes.hashCode(strVal);
                 objectToFind = strVal;
+                break;
+            case BYTES:
+                final byte[] queryBytes = parseBytesQuery(strVal);
+                hashCode = HollowReadFieldUtils.byteArrayHashCode(queryBytes);
+                objectToFind = queryBytes;
                 break;
             case DOUBLE:
                 final double queryDouble = Double.parseDouble(strVal);
