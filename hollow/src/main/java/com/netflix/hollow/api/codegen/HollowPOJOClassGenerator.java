@@ -33,6 +33,7 @@ import com.netflix.hollow.core.write.objectmapper.HollowInline;
 import com.netflix.hollow.core.write.objectmapper.HollowPrimaryKey;
 import com.netflix.hollow.core.write.objectmapper.HollowTypeName;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -241,6 +242,10 @@ public class HollowPOJOClassGenerator implements HollowJavaFileGenerator {
                     classBodyBuilder.append("        if (o.").append(getFieldName(i)).append(" != ").append(getFieldName(i)).append(") return false;\n");
                     break;
                 case BYTES:
+                    importClasses.add(Arrays.class);
+                    classBodyBuilder.append("        if (!Arrays.equals(o.").append(getFieldName(i)).append(", ")
+                            .append(getFieldName(i)).append(")) return false;\n");
+                    break;
                 case STRING:
                     importClasses.add(Objects.class);
                     classBodyBuilder.append("        if (!Objects.equals(o.").append(getFieldName(i)).append(", ")
@@ -260,7 +265,6 @@ public class HollowPOJOClassGenerator implements HollowJavaFileGenerator {
     private void generateHashCodeMethod(StringBuilder classBodyBuilder) {
         classBodyBuilder.append("    public int hashCode() {\n");
         classBodyBuilder.append("        int hashCode = 1;\n");
-        boolean tempExists = false;
         for (int i = 0; i < schema.numFields(); i++) {
             String fieldName = getFieldName(i);
             switch (schema.getFieldType(i)) {
@@ -268,10 +272,7 @@ public class HollowPOJOClassGenerator implements HollowJavaFileGenerator {
                     classBodyBuilder.append("        hashCode = hashCode * 31 + (" + fieldName + "? 1231 : 1237);\n");
                     break;
                 case DOUBLE:
-                    if (!tempExists)
-                        classBodyBuilder.append("        long temp;\n");
-                    classBodyBuilder.append("        temp = java.lang.Double.doubleToLongBits(" + fieldName + ")\n");
-                    classBodyBuilder.append("        hashCode = hashCode * 31 + (int) (temp ^ (temp >>> 32));\n");
+                    classBodyBuilder.append("        hashCode = hashCode * 31 + java.lang.Double.hashCode(" + fieldName + ");\n");
                     break;
                 case FLOAT:
                     classBodyBuilder.append("        hashCode = hashCode * 31 + java.lang.Float.floatToIntBits(" + fieldName + ");\n");
@@ -283,6 +284,9 @@ public class HollowPOJOClassGenerator implements HollowJavaFileGenerator {
                     classBodyBuilder.append("        hashCode = hashCode * 31 + (int) (" + fieldName + " ^ ("+ fieldName + " >>> 32));\n");
                     break;
                 case BYTES:
+                    importClasses.add(Arrays.class);
+                    classBodyBuilder.append("        hashCode = hashCode * 31 + Arrays.hashCode(" + fieldName + ");\n");
+                    break;
                 case STRING:
                     importClasses.add(Objects.class);
                     classBodyBuilder.append("        hashCode = hashCode * 31 + Objects.hash(" + fieldName + ");\n");
